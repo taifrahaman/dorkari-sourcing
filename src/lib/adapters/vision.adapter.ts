@@ -2,9 +2,33 @@
 
 import * as cheerio from "cheerio";
 import type { NetworkEntry, RawProduct, SpecPair } from "@/lib/core/types";
+import { calculatePricing } from "@/lib/core/pricing";
 import type { BrandAdapter } from "./types";
 
 const VISION_BASE_URL = "https://vision.com.bd";
+
+/**
+ * Vision's JSON-LD `offers.availability` is a schema.org URL such as
+ * "https://schema.org/InStock" / "OutOfStock". Normalize to human-readable
+ * status text for the UI.
+ */
+function normalizeAvailability(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("outofstock") ||
+    lower.includes("out_of_stock") ||
+    lower.includes("soldout") ||
+    lower.includes("sold_out")
+  ) {
+    return "Out of Stock";
+  }
+  if (lower.includes("instock") || lower.includes("in_stock")) return "In Stock";
+  if (lower.includes("preorder") || lower.includes("pre_order")) return "Pre Order";
+  if (lower.includes("backorder") || lower.includes("back_order")) return "Back Order";
+  if (lower.includes("discontinued")) return "Discontinued";
+  return undefined;
+}
 
 function parseSpecLine(line: string): SpecPair | null {
   const trimmed = line.trim();
@@ -15,6 +39,148 @@ function parseSpecLine(line: string): SpecPair | null {
   const value = match[2].trim();
   if (!label || !value) return null;
   return { label, value };
+}
+
+/**
+ * Vision's post-redesign product page puts specs inside a "Specifications"
+ * tab panel with an accordion. This DOM parser is kept as a fallback for
+ * older pages; collapsed groups are normally missing from the DOM, so the
+ * RSC payload parser below is the primary source.
+ */
+function extractVisionAccordionSpecs($: cheerio.CheerioAPI): SpecPair[] {
+  const specs: SpecPair[] = [];
+  const $panel = $('[role="tabpanel"][aria-label="Specifications"]').first();
+  if ($panel.length === 0) return specs;
+
+  $panel.find("button[aria-expanded]").each((_, btn) => {
+    const $btn = $(btn);
+    const groupName = $btn.find("span").first().text().trim().replace(/\s+/g, " ");
+    if (!groupName || /^(expand|collapse)\s+all$/i.test(groupName)) return;
+
+    const $rowsContainer = $btn.next();
+    if ($rowsContainer.length === 0) return;
+
+    $rowsContainer.find("> div.grid").each((_, row) => {
+      const $row = $(row);
+      const label = $row.find("> span").first().text().trim().replace(/\s+/g, " ");
+      const value = $row.find("> div").first().text().trim().replace(/\s+/g, " ");
+      if (label && value) {
+        specs.push({ label: `${groupName} - ${label}`, value });
+      }
+    });
+  });
+
+  return specs;
+}
+
+/**
+ * Next.js App Router streams the product object inside
+ * self.__next_f.push([1,"..."]) script chunks. Collapsed accordion rows are
+ * NOT server-rendered into the DOM; they only exist here. Unescape the JS
+ * string literals and concatenate the chunks.
+ */
+function extractVisionRscText($: cheerio.CheerioAPI): string {
+  const chunks: string[] = [];
+  $("script").each((_, el) => {
+    const content = $(el).html() ?? "";
+    if (!content.includes("self.__next_f.push")) return;
+    const re = /self\.__next_f\.push\(\[\s*1\s*,\s*("(?:\\[\s\S]|[^"\\])*")\s*\]\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content))) {
+      try {
+        const chunk = JSON.parse(m[1]);
+        if (typeof chunk === "string") chunks.push(chunk);
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+  });
+  return chunks.join("");
+}
+
+function findJsonArrayEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+type RscSpecGroup = { title?: unknown; rows?: unknown };
+
+function extractVisionSpecsFromRsc(rsc: string): SpecPair[] {
+  const needle = '"specifications":';
+  let best: SpecPair[] = [];
+  let idx = rsc.indexOf(needle);
+  while (idx !== -1) {
+    let start = idx + needle.length;
+    while (start < rsc.length && /\s/.test(rsc[start])) start++;
+    if (rsc[start] === "[") {
+      const end = findJsonArrayEnd(rsc, start);
+      if (end !== -1) {
+        try {
+          const arr = JSON.parse(rsc.slice(start, end + 1)) as RscSpecGroup[];
+          if (Array.isArray(arr)) {
+            const pairs: SpecPair[] = [];
+            for (const group of arr) {
+              if (!group || typeof group !== "object") continue;
+              const title =
+                typeof group.title === "string"
+                  ? group.title.trim().replace(/\s+/g, " ")
+                  : "";
+              const rows = Array.isArray(group.rows) ? group.rows : [];
+              for (const row of rows) {
+                if (!row || typeof row !== "object") continue;
+                const r = row as Record<string, unknown>;
+                const label =
+                  typeof r.label === "string"
+                    ? r.label.trim().replace(/\s+/g, " ")
+                    : "";
+                const value =
+                  typeof r.value === "string"
+                    ? r.value.trim().replace(/\s+/g, " ")
+                    : "";
+                if (label && value) {
+                  pairs.push({
+                    label: title ? `${title} - ${label}` : label,
+                    value,
+                  });
+                }
+              }
+            }
+            if (pairs.length > best.length) best = pairs;
+          }
+        } catch {
+          // ignore malformed specifications array
+        }
+      }
+    }
+    idx = rsc.indexOf(needle, idx + needle.length);
+  }
+  return best;
 }
 
 function extractVisionProduct(
@@ -49,11 +215,38 @@ function extractVisionProduct(
       ? brandObj
       : brandObj?.name?.trim() ?? "Vision";
 
+  // Compute accordion specs FIRST — the description filter needs their
+  // values. The RSC payload is authoritative because collapsed accordion
+  // groups are not server-rendered into the DOM. Fall back to DOM parsing
+  // for older pages without an RSC specifications array.
+  const rscText = extractVisionRscText($);
+  const rscSpecs = rscText ? extractVisionSpecsFromRsc(rscText) : [];
+  const domSpecs = extractVisionAccordionSpecs($);
+  const accordionSpecs = rscSpecs.length > 0 ? rscSpecs : domSpecs;
+  const accordionValueSet = new Set(
+    accordionSpecs.map((s) => s.value.replace(/\s+/g, " ").trim()),
+  );
+
   // ---- Description ----
+  // Preserve line breaks so colon-delimited catalog blocks (fridge) can be
+  // parsed into specPairs. Drop lines that are exactly a short accordion
+  // value ("LED light", "600 mAh", "Auto power off ...") so specs don't
+  // leak into description. Keep long structured blocks (>= 80 chars) even
+  // if they also appear as an accordion row value.
   const descLines = $(".whitespace-pre-line")
-    .map((_, el) => $(el).text().trim())
+    .map((_, el) => $(el).text())
     .get()
-    .filter(Boolean);
+    .flatMap((text) =>
+      text
+        .split(/\r?\n/)
+        .map((line) => line.trim().replace(/[ \t]+/g, " "))
+        .filter(Boolean),
+    )
+    .filter((line) => {
+      const norm = line.replace(/\s+/g, " ").trim();
+      if (!accordionValueSet.has(norm)) return true;
+      return norm.length >= 80;
+    });
   const joinedDesc = descLines.join("\n");
   const ldDescription =
     typeof ld.description === "string" ? ld.description.trim() : undefined;
@@ -72,6 +265,22 @@ function extractVisionProduct(
         if (/weight/i.test(pair.label)) weight = pair.value;
         if (/dimension/i.test(pair.label)) dimensions = pair.value;
       }
+    }
+  }
+
+  // Merge accordion specs (Specifications tab). Accordion entries win on
+  // label collisions — they're structured, unlike the heuristic line-parse.
+  if (accordionSpecs.length > 0) {
+    const accordionLabels = new Set(accordionSpecs.map((s) => s.label));
+    const lineSpecsFiltered = specPairs.filter((p) => !accordionLabels.has(p.label));
+    specPairs.length = 0;
+    specPairs.push(...accordionSpecs, ...lineSpecsFiltered);
+
+    weight = undefined;
+    dimensions = undefined;
+    for (const pair of specPairs) {
+      if (/weight/i.test(pair.label)) weight = pair.value;
+      if (/dimension/i.test(pair.label)) dimensions = pair.value;
     }
   }
 
@@ -114,10 +323,10 @@ function extractVisionProduct(
 
   // ---- Price / Stock ----
   const offers = (ld.offers ?? {}) as Record<string, unknown>;
-  const priceText =
-    offers.price !== undefined ? String(offers.price) : undefined;
-  const stockText =
-    typeof offers.availability === "string" ? offers.availability : undefined;
+  const { priceText, comparePriceText, costPriceText } = calculatePricing(
+    offers.price,
+  );
+  const stockText = normalizeAvailability(offers.availability);
 
   return {
     sourceItemCode: sku,
@@ -130,6 +339,8 @@ function extractVisionProduct(
     specPairs,
     imageUrls,
     priceText,
+    comparePriceText,
+    costPriceText,
     stockText,
     categoryBreadcrumb,
     weight,

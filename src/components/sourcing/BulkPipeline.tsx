@@ -301,7 +301,9 @@ export function BulkPipeline({
                         : item.enriched
                           ? item.enriched.nameEn
                           : item.product
-                            ? "Awaiting enrichment"
+                            ? item.product.priceText
+                              ? `${item.product.priceText} / ${item.product.comparePriceText} / ${item.product.costPriceText}`
+                              : "Awaiting enrichment"
                             : "—"}
                   </span>
                 </summary>

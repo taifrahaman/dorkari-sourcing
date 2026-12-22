@@ -13,7 +13,9 @@ test("generateProductCsv flattens data correctly", () => {
     descriptionText: "Short desc",
     specPairs: [],
     imageUrls: ["https://img1.jpg", "https://img2.jpg"],
-    priceText: "1500",
+    priceText: "1200",
+    comparePriceText: "1500",
+    costPriceText: "1050",
     categoryBreadcrumb: ["Home", "Electric Iron"],
     weight: "1.2 kg",
   };
@@ -33,7 +35,9 @@ test("generateProductCsv flattens data correctly", () => {
   const lines = csv.split("\n");
   
   expect(lines[0]).toContain("sourceItemCode,nameEn,nameBn");
+  expect(lines[0]).toContain("price,compareAtPrice,costPrice");
   expect(lines[1]).toContain('"VIS-DEI-011"');
+  expect(lines[1]).toContain('"1200","1500","1050"');
   expect(lines[1]).toContain('"Vision 1000W Dry Iron"');
   expect(lines[1]).toContain('"ভিশন ১০০০ ওয়াট ড্রাই আয়রন"');
   // Ensure quotes and commas inside descriptions are escaped correctly

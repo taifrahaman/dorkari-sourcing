@@ -65,6 +65,22 @@ const VISION_CATEGORY_MAP: Record<string, string> = {
   "induction cookers": "induction-cookers",
   "gas stove": "gas-stoves",
   "gas stoves": "gas-stoves",
+
+    // ── SSG eShop categories ──
+  "switches & sockets": "switches-sockets",
+  "switches and sockets": "switches-sockets",
+  "switches-sockets": "switches-sockets",
+  "accessories": "accessories",
+  "cables": "cables",
+
+  "gadgets": "gadgets",
+  "home appliances": "home-appliances",
+  "home-appliances": "home-appliances",
+  "lightings": "lightings",
+  "mobilephone": "mobilephone",
+  "smart home solutions": "smart-home-solutions",
+  "smart-home-solutions": "smart-home-solutions",
+  "solar": "solar",
 };
 
 export interface MappedCategory {

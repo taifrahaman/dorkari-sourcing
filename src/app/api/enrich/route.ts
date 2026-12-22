@@ -19,6 +19,7 @@ const RawProductSchema = z.object({
   imageUrls: z.array(z.string()),
   priceText: z.string().optional(),
   comparePriceText: z.string().optional(),
+  costPriceText: z.string().optional(),
   stockText: z.string().optional(),
   categoryBreadcrumb: z.array(z.string()),
   rawHtml: z.string().optional(),

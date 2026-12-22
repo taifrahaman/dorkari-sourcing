@@ -38,6 +38,7 @@ export interface RawProduct {
   imageUrls: string[];
   priceText?: string;
   comparePriceText?: string;
+  costPriceText?: string;
   stockText?: string;
   categoryBreadcrumb: string[];
   rawHtml?: string;

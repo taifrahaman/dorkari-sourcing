@@ -1,3 +1,5 @@
+// src/components/sourcing/ExtractForm.tsx
+
 "use client";
 
 import { Button, Card, CardBody, Input, Label, Select } from "@/components/ui";
@@ -14,9 +16,9 @@ interface ExtractFormProps {
   onSubmit: (e: React.FormEvent) => void;
 }
 
-function UrlTypeHint({ url }: { url: string }) {
+function UrlTypeHint({ url, brand }: { url: string; brand: string }) {
   if (!url.trim()) return null;
-  const kind = classifyUrl(url);
+  const kind = classifyUrl(url, brand);
   if (kind === "listing") {
     return (
       <p className="text-xs font-medium text-blue-600">
@@ -75,7 +77,7 @@ export function ExtractForm({
           </div>
 
           <div className="mt-2 min-h-4">
-            <UrlTypeHint url={url} />
+            <UrlTypeHint url={url} brand={brand} />
           </div>
         </form>
       </CardBody>

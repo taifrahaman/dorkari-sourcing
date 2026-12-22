@@ -1,3 +1,5 @@
+// src/lib/core/scrape.ts
+
 /**
  * Puppeteer wrapper — headless Chromium page fetch with network capture.
  *
@@ -8,6 +10,7 @@
 
 import puppeteer, { type Browser } from "puppeteer";
 import type { ScrapeOptions, ScrapeResult, NetworkEntry } from "./types";
+import { scrapeWaltonPage, closeWaltonBrowser } from "./transports/walton";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_CAPTURED_BODY_BYTES = 500_000;
@@ -25,6 +28,7 @@ function getBrowser(): Promise<Browser> {
 }
 
 export async function closeBrowser(): Promise<void> {
+  await closeWaltonBrowser();
   if (!browserPromise) return;
   try {
     const browser = await browserPromise;
@@ -35,16 +39,28 @@ export async function closeBrowser(): Promise<void> {
   browserPromise = null;
 }
 
+function isWaltonUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "waltonbd.com" || host.endsWith(".waltonbd.com");
+  } catch {
+    return false;
+  }
+}
+
 export async function scrapePage(
   url: string,
   opts: ScrapeOptions = {},
 ): Promise<ScrapeResult> {
+  if (isWaltonUrl(url)) {
+    return scrapeWaltonPage(url, opts);
+  }
+
   const {
     captureNetwork = true,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     waitUntil = "networkidle2",
   } = opts;
-
   const startedAt = Date.now();
   const browser = await getBrowser();
   const page = await browser.newPage();
@@ -89,6 +105,22 @@ export async function scrapePage(
     const response = await page.goto(url, { waitUntil, timeout: timeoutMs });
     const status = response?.status() ?? 0;
     const finalUrl = page.url();
+
+    // SSG's product description block is rendered into the DOM only after
+    // the page's XHRs finish. `domcontentloaded` returns before that, so
+    // grab the HTML before the description exists. Wait for the block
+    // (best-effort — never fail the scrape if it doesn't appear).
+    if (/ssgeshop\.com/i.test(url)) {
+      try {
+        await page.waitForSelector(
+          '[id^="product-description-id-"] .html-content',
+          { timeout: Math.min(timeoutMs, 8_000) },
+        );
+      } catch {
+        // description never rendered — fall through, adapter falls back to XHR
+      }
+    }
+
     const html = await page.content();
 
     return {

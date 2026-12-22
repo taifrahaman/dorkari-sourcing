@@ -1,3 +1,5 @@
+// src/components/sourcing/types.ts
+
 import type { EnrichedProduct, RawProduct, ScrapeResult } from "@/lib/core/types";
 import type { DiscoverResult } from "@/lib/core/discover";
 
@@ -11,11 +13,11 @@ export interface AdapterSummary {
 export interface ExtractResponse {
   scrape?: ScrapeResult;
   product?: RawProduct | null;
+  products?: RawProduct[];
   extractionError?: string;
   error?: string;
   message?: string;
 }
-
 export interface SingleResult {
   scrape: ScrapeResult | null;
   product: RawProduct | null;

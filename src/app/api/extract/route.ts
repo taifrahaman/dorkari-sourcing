@@ -1,3 +1,5 @@
+// src/app/api/extract/route.ts
+
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { scrapePage } from "@/lib/core/scrape";
@@ -58,16 +60,19 @@ export async function POST(request: Request) {
     });
 
     try {
-      const product = adapter.extractProduct(
-        scrape.html,
-        scrape.network,
-        scrape.finalUrl,
-      );
-      return NextResponse.json({ scrape, product });
+      const products = adapter.extractProducts
+        ? adapter.extractProducts(scrape.html, scrape.network, scrape.finalUrl)
+        : [adapter.extractProduct(scrape.html, scrape.network, scrape.finalUrl)];
+      return NextResponse.json({
+        scrape,
+        products,
+        product: products[0] ?? null,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return NextResponse.json({
         scrape,
+        products: [],
         product: null,
         extractionError: message,
       });

@@ -1,6 +1,9 @@
+// src/lib/adapters/registry.ts
+
 import type { BrandAdapter } from "./types";
 import { visionAdapter } from "./vision.adapter";
-
+import { waltonAdapter } from "./walton.adapter";
+import { ssgAdapter } from "./ssg.adapter";
 /**
  * Registry of all brand adapters.
  *
@@ -10,8 +13,9 @@ import { visionAdapter } from "./vision.adapter";
  */
 const adapters: Record<string, BrandAdapter> = {
   vision: visionAdapter,
+  walton: waltonAdapter,
+  ssg: ssgAdapter,
 };
-
 export function getAdapter(id: string): BrandAdapter | undefined {
   return adapters[id];
 }

@@ -1,3 +1,5 @@
+// tests/adapters/vision.spec.ts
+
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -23,7 +25,7 @@ test("registry contains vision adapter", () => {
  * Dry Iron — short description, no spec lines
  * ----------------------------------------------------------------- */
 
-test("extracts dry iron with JSON-LD fields and joined descriptions", async () => {
+test("extracts dry iron with JSON-LD fields and accordion specs", async () => {
   const html = await loadFixture("dry-iron-dei-011.html");
   const result = visionAdapter.extractProduct(
     html,
@@ -35,17 +37,32 @@ test("extracts dry iron with JSON-LD fields and joined descriptions", async () =
   expect(result.sourceItemCode).toBe("VIS-DEI-011");
   expect(result.title).toBe("Dry Iron DEI 011");
   expect(result.brandText).toBe("Vision");
-  expect(result.priceText).toBe("1500");
+  expect(result.comparePriceText).toBe("1500");
+  expect(result.costPriceText).toBe("1050");
+  const sellingIron = Number(result.priceText);
+  expect(sellingIron).toBeGreaterThanOrEqual(1170);
+  expect(sellingIron).toBeLessThanOrEqual(1275);
+  expect(sellingIron % 50).toBe(0);
   expect(result.stockText).toContain("InStock");
   expect(result.scrapedBy).toBe("vision");
 
-  // Description — all 3 .whitespace-pre-line divs joined
+  // Description — marketing line only; accordion spec values stay in specPairs
   expect(result.descriptionText).toContain("VISION 1000W Dry Iron");
-  expect(result.descriptionText).toContain("Auto power off at target temperature");
-  expect(result.descriptionText).toContain("Overheat protection");
+  expect(result.descriptionText ?? "").not.toContain(
+    "Auto power off at target temperature",
+  );
+  expect(result.descriptionText ?? "").not.toContain("Overheat protection");
 
-  // No colon lines → no specs
-  expect(result.specPairs).toEqual([]);
+  // Accordion specs from the RSC payload (all groups, not just expanded DOM)
+  const byLabel = (label: string) =>
+    result.specPairs.find((p) => p.label === label)?.value;
+  expect(byLabel("Features and safety - Special feature")).toBe(
+    "Auto power off at target temperature",
+  );
+  expect(byLabel("Features and safety - Safety feature")).toContain(
+    "Overheat protection",
+  );
+  expect(byLabel("Technical specifications - Power")).toBe("1000W");
 
   // Images
   expect(result.imageUrls.length).toBeGreaterThanOrEqual(1);
@@ -70,7 +87,12 @@ test("extracts fridge with full description and parsed specPairs", async () => {
   // JSON-LD fields
   expect(result.sourceItemCode).toBe("VIS-REFRIGER-9BDD7F20-01");
   expect(result.title).toContain("VISION Refrigerator");
-  expect(result.priceText).toBe("52700");
+  expect(result.comparePriceText).toBe("52700");
+  expect(result.costPriceText).toBe("36890");
+  const sellingFridge = Number(result.priceText);
+  expect(sellingFridge).toBeGreaterThanOrEqual(41106);
+  expect(sellingFridge).toBeLessThanOrEqual(44795);
+  expect(sellingFridge % 50).toBe(0);
   expect(result.stockText).toContain("InStock");
 
   // Description — full 905-char block joined
@@ -143,4 +165,38 @@ test("mapCategory strips Home and preserves path", () => {
 test("mapCategory returns null when only Home", () => {
   expect(visionAdapter.mapCategory(["Home"])).toBeNull();
   expect(visionAdapter.mapCategory([])).toBeNull();
+});
+
+/* -----------------------------------------------------------------
+ * Mosquito bat — Vision post-redesign Specifications accordion
+ * ----------------------------------------------------------------- */
+
+test("extracts mosquito bat specs from accordion, keeps description clean", async () => {
+  const html = await loadFixture("mosquito-bat-002.html");
+  const result = visionAdapter.extractProduct(
+    html,
+    [],
+    "https://vision.com.bd/products/mosquito-bat-002",
+  );
+
+  // Core fields from JSON-LD
+  expect(result.sourceItemCode).toContain("MKB002");
+
+  expect(result.title.toLowerCase()).toContain("mosquito");
+  expect(result.brandText).toBe("Vision");
+  expect(result.scrapedBy).toBe("vision");
+
+  // Accordion specs — labels prefixed with group name
+  const byLabel = (label: string) =>
+    result.specPairs.find((p) => p.label === label)?.value;
+
+  expect(byLabel("Features and safety - Special feature")).toBe("LED light");
+  expect(byLabel("Technical specifications - Battery")).toBe("600 mAh");
+  expect(byLabel("Technical specifications - Input power")).toContain("220V");
+  expect(byLabel("Technical specifications - Input power")).toContain("0.7W");
+  expect(byLabel("Technical specifications - Output power")).toContain("DC");
+
+  // Description must NOT include accordion values — those are specs now
+  expect(result.descriptionText ?? "").not.toContain("600 mAh");
+  expect(result.descriptionText ?? "").not.toContain("LED light");
 });

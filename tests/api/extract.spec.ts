@@ -36,7 +36,12 @@ test("POST /api/extract scrapes + extracts Vision product", async ({
   expect(body.product.sourceItemCode).toBe("VIS-DEI-011");
   expect(body.product.title).toBe("Dry Iron DEI 011");
   expect(body.product.brandText).toBe("Vision");
-  expect(body.product.priceText).toBe("1500");
+  expect(body.product.comparePriceText).toBe("1500");
+  expect(body.product.costPriceText).toBe("1050");
+  const selling = Number(body.product.priceText);
+  expect(selling).toBeGreaterThanOrEqual(1170);
+  expect(selling).toBeLessThanOrEqual(1275);
+  expect(selling % 50).toBe(0);
   expect(body.product.scrapedBy).toBe("vision");
   expect(Array.isArray(body.product.specPairs)).toBe(true);
   expect(Array.isArray(body.product.categoryBreadcrumb)).toBe(true);

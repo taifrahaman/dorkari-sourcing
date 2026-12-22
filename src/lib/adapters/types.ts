@@ -59,6 +59,17 @@ export interface BrandAdapter {
     sourceUrl: string,
   ): RawProduct;
 
+  /**
+   * Optional multi-product extraction for brands whose product URLs yield
+   * multiple sellable SKUs (e.g. SSG series pages with variants).
+   * If present, the pipeline uses this instead of extractProduct.
+   */
+  extractProducts?(
+    html: string,
+    network: NetworkEntry[],
+    sourceUrl: string,
+  ): RawProduct[];
+
   /* -----------------------------------------------------------------
    * Taxonomy mapping
    * ----------------------------------------------------------------- */

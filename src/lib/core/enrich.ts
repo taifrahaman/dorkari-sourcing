@@ -1,8 +1,63 @@
+// src/lib/core/enrich.ts
+
 import { z } from "zod";
 import type { EnrichedProduct, RawProduct } from "./types";
 
 const DEFAULT_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
 const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
+
+/**
+ * Gemini's free tier regularly fails transiently: 429 rate limit, 500/503
+ * server errors, safety-filtered empty responses, truncated JSON, or a
+ * hung connection. Retry the whole "call + parse" step 3 more times with
+ * increasing delays (30s, 45s, 60s). A per-attempt timeout ensures a
+ * hanging request aborts (instead of blocking forever) so retry can fire.
+ */
+const RETRY_DELAYS_MS = [30_000, 45_000, 60_000] as const;
+const PER_ATTEMPT_TIMEOUT_MS = 90_000;
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+async function retryWithBackoff<T>(
+  fn: () => Promise<T>,
+  sleep: (ms: number) => Promise<void>,
+  delaysMs: readonly number[],
+  label: string,
+): Promise<T> {
+  const totalAttempts = delaysMs.length + 1;
+  let lastError: Error = new Error("retryWithBackoff: no attempts ran");
+
+  for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < totalAttempts) {
+        const delay = delaysMs[attempt - 1];
+        console.warn(
+          `[enrich] ${label} attempt ${attempt}/${totalAttempts} failed: ${lastError.message} — retrying in ${delay / 1000}s`,
+        );
+        await sleep(delay);
+      }
+    }
+  }
+  throw lastError;
+}
+
+export const BRAND_PAGE_NAME = "Dorkari Jinish BD";
+export const BRAND_FACEBOOK_URL =
+  "https://www.facebook.com/people/Dorkari-Jinish-BD/61592903391021/";
+
+export function appendBrandFooter(html: string, lang: "en" | "bn"): string {
+  if (html.includes(BRAND_FACEBOOK_URL)) return html;
+  const link = `<strong><a href="${BRAND_FACEBOOK_URL}" target="_blank" rel="noopener noreferrer">${BRAND_PAGE_NAME}</a></strong>`;
+  const footer =
+    lang === "en"
+      ? `<p>Order authentic products from ${link} for fast, reliable delivery across Bangladesh.</p>`
+      : `<p>বাংলাদেশের যেকোনো প্রান্তে দ্রুত ডেলিভারি ও আসল পণ্য পেতে অর্ডার করুন ${link} পেজ থেকে।</p>`;
+  return `${html.trim()}${footer}`;
+}
 
 const EnrichedSpecSchema = z.object({
   labelEn: z.string(),
@@ -43,6 +98,7 @@ Example 1:
 </ul>
 `.trim();
 
+
 export function buildEnrichPrompt(raw: RawProduct): string {
   const rawInput = {
     sourceItemCode: raw.sourceItemCode,
@@ -54,12 +110,19 @@ export function buildEnrichPrompt(raw: RawProduct): string {
   };
 
   return `
-You are an automated JSON generator writing product copy for Dorkari Jinish.
+You are an automated JSON generator writing SEO-optimized product copy for ${BRAND_PAGE_NAME}.
 You MUST output pure JSON matching the requested schema.
 DO NOT output any thinking, explanations, or chain-of-thought.
 
-Your job: transform the raw scraped product data below into a clean, customer-facing
-product entry in English and Bangla.
+Your job: transform the raw scraped product data below into an accurate, useful,
+customer-facing product entry in English and Bangla for shoppers in Bangladesh.
+
+ACCURACY RULES (these override every other rule):
+- Use only facts found in RAW PRODUCT DATA. Never invent features, materials,
+  compatibility, safety claims, warranty, price, stock, or delivery promises.
+- You may explain what a listed fact means for the buyer, without adding new facts.
+- If the data is thin, write less. Never pad.
+- The voice examples show style only. Do not copy their facts.
 
 OUTPUT RULES:
 1. Return ONLY a JSON object matching this exact shape:
@@ -73,22 +136,32 @@ OUTPUT RULES:
    }
 2. descriptionEn and descriptionBn must be HTML fragments using only:
    <p>, <ul>, <li>, <strong>, <br>.
-   Start with a short overview <p> (2-3 sentences, benefits-first).
-   Then a <ul> of 3-5 feature bullets, each starting with <strong>Label:</strong>.
-   Do NOT include headings (<h1>-<h6>), markdown, code fences, or a "How to order" /
-   CTA / ordering section — that is appended separately by our system.
-3. descriptionBn must be a natural Bangla translation of descriptionEn,
-   keeping the same HTML structure. Do not transliterate; write real Bangla.
-4. nameEn: clean human-friendly product name (keep brand + model identifiers).
-   nameBn: Bangla translation/transliteration of nameEn.
+   - Start with an overview <p> of 2-3 sentences. The first sentence says what the
+     product is, using its name and the everyday term a shopper would search for.
+     Include the brand and model only if the data gives them.
+   - Say who it suits or when to use it, only if the data supports that.
+   - Follow with a <ul> of up to 6 bullets, each starting with <strong>Label:</strong>.
+     Each bullet gives one concrete fact and why it matters. Use fewer bullets
+     rather than repeating or guessing.
+   - Make the wording specific to this product. Avoid generic filler such as
+     "high quality", "best price", "premium" or "must-have".
+   - Mention each search term naturally, without keyword stuffing.
+   - Do NOT include headings, markdown, code fences, or ordering instructions.
+     Our system appends the ${BRAND_PAGE_NAME} link separately.
+3. descriptionBn must carry the same facts and HTML structure as descriptionEn, in
+   natural Bangla as Bangladeshi shoppers write it. Keep brand names, model codes
+   and commonly used English terms where that is more natural than translating.
+4. nameEn: brand (if given) + product type + key distinguishing attribute + model
+   (if given). Keep it concise, ideally under 70 characters.
+   nameBn: the natural Bangla equivalent, keeping model codes unchanged.
 5. specs: translate ONLY the specPairs provided in the input. Do NOT invent specs.
    - Use labelEn/valueEn from the input (clean spacing).
    - Provide labelBn/valueBn as Bangla translations.
    - If specPairs is empty, return "specs": [].
 6. boxContents:
-   - Look at the description/specs to see if there are accessories listed (e.g. "with lock and key", "remote included").
-   - If found, list them as strings in English and translated strings in Bangla.
-   - If none are found, return [].
+   - List only items the data says are included (e.g. "with lock and key",
+     "remote included"), in English and Bangla.
+   - If none are stated, return [].
 
 VOICE EXAMPLES:
 ${VOICE_EXAMPLES}
@@ -131,8 +204,13 @@ export interface EnrichDeps {
   fetcher?: typeof fetch;
   apiKey?: string;
   model?: string;
+  /**
+   * Override the wait function between retries. Tests pass a no-op
+   * (`sleepFn: async () => {}`) so a mocked-failure test doesn't actually
+   * wait 30/45/60 seconds.
+   */
+  sleepFn?: (ms: number) => Promise<void>;
 }
-
 function buildResponseSchema() {
   return {
     type: "OBJECT",
@@ -183,6 +261,7 @@ export async function enrichProduct(
 
   const model = deps.model ?? DEFAULT_MODEL;
   const fetcher = deps.fetcher ?? fetch;
+  const sleep = deps.sleepFn ?? defaultSleep;
   const url = `${GEMINI_ENDPOINT}/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const prompt = buildEnrichPrompt(raw);
 
@@ -194,34 +273,50 @@ export async function enrichProduct(
       responseSchema: buildResponseSchema(),
     },
   };
+  const bodyJson = JSON.stringify(body);
 
-  const res = await fetcher(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  // Retry the whole "call + parse" step — every transient failure mode
+  // (HTTP 429/500/503, hung request, safety-empty response, truncated JSON)
+  // surfaces as a throw from inside this closure.
+  const geminiResult = await retryWithBackoff(
+    async () => {
+      const res = await fetcher(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: bodyJson,
+        signal: AbortSignal.timeout(PER_ATTEMPT_TIMEOUT_MS),
+      });
 
-  if (!res.ok) {
-    let detail = "";
-    try {
-      detail = await res.text();
-    } catch {}
-    throw new Error(`Gemini API error ${res.status}: ${detail.slice(0, 500)}`);
-  }
+      if (!res.ok) {
+        let detail = "";
+        try {
+          detail = await res.text();
+        } catch {}
+        throw new Error(`Gemini API error ${res.status}: ${detail.slice(0, 500)}`);
+      }
 
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (typeof text !== "string") {
-    throw new Error("Gemini response missing candidates[0].content.parts[0].text");
-  }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (typeof text !== "string") {
+        throw new Error(
+          "Gemini response missing candidates[0].content.parts[0].text",
+        );
+      }
 
-  const geminiResult = parseEnrichedResponse(text);
+      return parseEnrichedResponse(text);
+    },
+    sleep,
+    RETRY_DELAYS_MS,
+    "Gemini",
+  );
 
   // Weight/dimensions come straight from Cheerio — Gemini never touches them.
   return {
     ...geminiResult,
+    descriptionEn: appendBrandFooter(geminiResult.descriptionEn, "en"),
+    descriptionBn: appendBrandFooter(geminiResult.descriptionBn, "bn"),
     weight: raw.weight ?? null,
     dimensions: raw.dimensions ?? null,
   };

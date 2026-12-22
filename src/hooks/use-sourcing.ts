@@ -3,7 +3,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { classifyUrl } from "@/lib/sourcing/url";
+import { classifyUrl, detectBrandFromUrl } from "@/lib/sourcing/url";
 import type {
   AdapterSummary,
   BulkItem,
@@ -63,6 +63,15 @@ export function useSourcing() {
     };
   }, []);
 
+  // Auto-select the brand dropdown from a pasted URL.
+  // Fires on every url change (paste, type, clear). If the hostname matches
+  // a known adapter, we flip to it — a manual dropdown change afterwards is
+  // still respected until the URL changes again.
+  useEffect(() => {
+    const detected = detectBrandFromUrl(url);
+    if (detected) setBrand(detected);
+  }, [url]);
+
   const resetResults = useCallback(() => {
     setSingle(null);
     setDiscovery(null);
@@ -79,7 +88,7 @@ export function useSourcing() {
       setSubmitting(true);
 
       try {
-        const kind = classifyUrl(url);
+        const kind = classifyUrl(url, brand);
         if (kind === "listing") {
           const res = await fetch("/api/discover", {
             method: "POST",
@@ -102,14 +111,28 @@ export function useSourcing() {
           if (!res.ok) {
             setError(`${data.error ?? "Extract failed"}${data.message ? `: ${data.message}` : ""}`);
           } else {
-            setSingle({
-              scrape: data.scrape ?? null,
-              product: data.product ?? null,
-              extractionError: data.extractionError,
-              enriched: null,
-              enrichError: undefined,
-              enriching: false,
-            });
+            const products = data.products ?? (data.product ? [data.product] : []);
+            if (products.length > 1) {
+              // Multi-product URL (e.g. SSG variants) → show in bulk view.
+              setBulk({
+                items: products.map((p) => ({ url, product: p, enriched: null })),
+                total: products.length,
+                extracting: false,
+                enriching: false,
+                activeIndex: null,
+                currentLabel: null,
+                stopped: false,
+              });
+            } else {
+              setSingle({
+                scrape: data.scrape ?? null,
+                product: products[0] ?? null,
+                extractionError: data.extractionError,
+                enriched: null,
+                enrichError: undefined,
+                enriching: false,
+              });
+            }
           }
         }
       } catch (err) {
@@ -195,7 +218,6 @@ export function useSourcing() {
         );
 
         const productUrl = discovery.productUrls[i];
-        let item: BulkItem;
         try {
           const res = await fetch("/api/extract", {
             method: "POST",
@@ -204,41 +226,44 @@ export function useSourcing() {
             signal,
           });
           const data = await res.json();
-          if (res.ok) {
-            item = {
-              url: productUrl,
-              product: data.product ?? null,
-              enriched: null,
-              extractionError: data.extractionError,
-            };
-          } else {
-            item = {
+          const products = res.ok
+            ? (data.products ?? (data.product ? [data.product] : []))
+            : [];
+          if (products.length === 0) {
+            items.push({
               url: productUrl,
               product: null,
               enriched: null,
-              extractionError: data.error ?? `HTTP ${res.status}`,
-            };
+              extractionError: res.ok
+                ? data.extractionError
+                : (data.error ?? `HTTP ${res.status}`),
+            });
+          } else {
+            for (const p of products) {
+              items.push({ url: productUrl, product: p, enriched: null });
+            }
           }
         } catch (err) {
           if ((err as Error)?.name === "AbortError") break;
-          item = {
+          items.push({
             url: productUrl,
             product: null,
             enriched: null,
             extractionError: err instanceof Error ? err.message : String(err),
-          };
+          });
         }
 
-        items.push(item);
         const isLast = i === targetTotal - 1;
+        const nextIndex = isLast || stopRef.current ? null : i + 1;
         setBulk((prev) =>
           prev
             ? {
                 ...prev,
                 items: [...items],
+                total: items.length,
                 extracting: !isLast && !stopRef.current,
-                activeIndex: isLast || stopRef.current ? null : i + 1,
-                currentLabel: isLast || stopRef.current ? null : discovery.productUrls[i + 1],
+                activeIndex: nextIndex,
+                currentLabel: nextIndex === null ? null : discovery.productUrls[nextIndex],
               }
             : prev,
         );
